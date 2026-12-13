@@ -225,3 +225,21 @@ duplicate configurations and handles on accessory rows. It preserves SKU/quantit
 catalog costs and selected margin, clears prior signature approval and recalculates
 handle charges and tax. The transport field is consumed, not stored as a second
 configuration source. Manual tax still uses the existing signed tax tool.
+
+## Editable proposals
+
+Use `get_project_quote` to read the current shared quote and its revision.
+Use `set_project_quote_details` to update the project name, quote number,
+customer, contact (`projectInfo.contact`), email, preparer, quote and validity
+dates, cabinet details and allowances (`projectInfo`), shipping and services
+(`charges`), and proposal text (`customerSections`). Start from the current
+revision and send only the sections that need updating. Use the existing unit,
+item and margin tools to change pricing inputs.
+
+Run `set_project_quote_tax` with `mode: "automatic"` and the full delivery
+address after pricing inputs are in place. Then export `type: "draft"` with
+`export_project_quote` to produce a PDF with the current proposal and a fillable
+worksheet. In the app, the **Fillable PDF worksheet** panel also downloads a
+worksheet before pricing is complete. Import the saved PDF into the same quote
+to apply descriptive and address edits. Any address change requires tax
+reverification. The editor recalculates prices and tax before customer export.

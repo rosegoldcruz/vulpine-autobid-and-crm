@@ -11,6 +11,7 @@ import {QuoteStore} from '../quote-store.mjs';
 import {complete} from './proposal-fixture.mjs';
 import {verifyTax} from '../tax-provider.mjs';
 import {calculateProject} from '../src/pricing.mjs';
+import PDFLib from 'pdf-lib';
 
 test('MCP edits draft/shared fields, signs tax and exports saved customer PDFs without a browser',async()=>{
  const signatureDir=await fs.mkdtemp(path.join(os.tmpdir(),'vulpine-signature-test-'));
@@ -32,8 +33,8 @@ test('MCP edits draft/shared fields, signs tax and exports saved customer PDFs w
   let j=await call('create_bid_job',{project:'Disposable fields acceptance',instruction:'One apartment; two White Shaker B24 cabinets.',margin:20});
   j=await app.store.mutate(actor,j.id,j.revision,'fixture',value=>{value.state=complete({...value.state,units:[{id:randomUUID(),name:'A1',repeat:1,auto:false,defaultLi:0,items:[{sku:'B24',li:0,qty:2}]}]});value.saved=true;});
   const original=calculateProject(app.catalogs.hci,j.state);
-  j=await call('set_bid_details',{job_id:j.id,expected_revision:j.revision,customer:'Fixture GC',email:'fixture@example.test',preparedBy:'Mike Musonda',notes:'Internal workflow must remain private.',projectInfo:{contact:'Fixture contact'},customerSections:{included:'HCI White Shaker cabinetry',addenda:'WE ACKNOWLEDGE ADDENDUM 1 AND ADDENDUM 2.'},charges:{freight:{supplierCost:1000}}});
-  assert.equal(j.state.projectInfo.apartments,1);assert.equal(j.state.projectInfo.contact,'Fixture contact');assert.equal(j.state.email,'fixture@example.test');assert.equal(j.saved,false);
+  j=await call('set_bid_details',{job_id:j.id,expected_revision:j.revision,customer:'Fixture GC',email:'fixture@example.test',preparedBy:'Agency Preparer',notes:'Internal workflow must remain private.',projectInfo:{contact:'Fixture contact'},customerSections:{included:'HCI White Shaker cabinetry',addenda:'WE ACKNOWLEDGE ADDENDUM 1 AND ADDENDUM 2.'},charges:{freight:{supplierCost:1000}}});
+  assert.equal(j.state.preparedBy,'Agency Preparer');assert.equal(j.state.projectInfo.apartments,1);assert.equal(j.state.projectInfo.contact,'Fixture contact');assert.equal(j.state.email,'fixture@example.test');assert.equal(j.saved,false);
   assert.equal((await execute('set_bid_tax',{job_id:j.id,expected_revision:j.revision,rate_percent:9.25},{...actor,sub:'other'})).error.code,'NOT_FOUND');
   for(const rate of [-1,101])assert.equal((await execute('set_bid_tax',{job_id:j.id,expected_revision:j.revision,rate_percent:rate})).error.code,'INVALID_INPUT');
   assert.equal((await execute('set_bid_tax',{job_id:j.id,expected_revision:j.revision})).error.code,'VALIDATION_FAILED');
@@ -64,7 +65,10 @@ test('MCP edits draft/shared fields, signs tax and exports saved customer PDFs w
   const exported=await remote.callTool({name:'export_project_quote',arguments:{quote_id:q.quote_id,expected_revision:changed.revision,format:'pdf',type:'customer'}});assert.equal(exported.structuredContent.ok,true,JSON.stringify(exported));assert.ok(exported.content.some(c=>c.type==='resource_link'));
   const bytes=Buffer.from(await(await fetch(exported.structuredContent.data.url)).arrayBuffer()),text=spawnSync('pdftotext',['-layout','-','-'],{input:bytes,encoding:'utf8'});assert.equal(text.status,0,text.stderr);assert.match(text.stdout,/6\.7500%/);assert.doesNotMatch(text.stdout.replace(/\s+/g,' '),/WE ACKNOWLEDGE ADDENDUM/);assert.doesNotMatch(text.stdout,/\bHCI\b|Highland|Private internal notes/);
   q=await call('get_project_quote',{quote_id:q.quote_id});assert.equal(q.revision,changed.revision);assert.equal(q.state.email,'changed@example.test');assert.ok(q.documents.some(d=>d.id===exported.structuredContent.data.document_id));assert.equal(createHash('sha256').update((await workspace.download(actor,published.document_id)).bytes).digest('hex'),originalHash);
-  const xlsx=await call('export_project_quote',{quote_id:q.quote_id,expected_revision:q.revision,format:'xlsx',type:'purchase'});assert.equal((await fetch(xlsx.url)).status,200);
+  const draft=await call('export_project_quote',{quote_id:q.quote_id,expected_revision:q.revision,format:'pdf',type:'draft'});
+ const form=await PDFLib.PDFDocument.load(await(await fetch(draft.url)).arrayBuffer());
+ assert.equal(form.getForm().getTextField('vulpine-proposal-v1.projectInfo_contact').getText(),'Second contact');
+ const xlsx=await call('export_project_quote',{quote_id:q.quote_id,expected_revision:q.revision,format:'xlsx',type:'purchase'});assert.equal((await fetch(xlsx.url)).status,200);
   changed=await call('set_project_quote_tax',{quote_id:q.quote_id,expected_revision:q.revision,rate_percent:0});assert.equal(changed.totals.tax.amount,0);
   assert.equal((await execute('set_project_quote_tax',{quote_id:q.quote_id,expected_revision:changed.revision,mode:'exempt'})).error.code,'INVALID_INPUT');
   changed=await call('set_project_quote_tax',{quote_id:q.quote_id,expected_revision:changed.revision,mode:'exempt',address:{street:'123 Test St',city:'Phoenix',state:'AZ',zip:'85001'},exemption:{reason:'Fixture exemption',document:'Fixture certificate',authority:'Fixture authority',validFrom:'2026-01-01',validUntil:'2099-12-31'}});verifyTax(changed.state.tax,env);assert.equal(changed.totals.tax.amount,0);

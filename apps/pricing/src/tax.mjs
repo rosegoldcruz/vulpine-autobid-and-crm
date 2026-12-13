@@ -13,9 +13,9 @@ export function taxSummary(tax,subtotal,now=Date.now(),items=null,date=null) {
  const r=tax.lookup,manual=r?.manual===true&&r.provider==='Manual entry';
  const valid=(manual||validAddress(tax.address))&&r&&r.addressKey===addressKey(tax.address)&&Number.isFinite(r.rate)&&r.rate>=0&&r.rate<=1&&Array.isArray(r.components)&&r.components.length>0&&r.components.every(c=>typeof c.name==='string'&&Number.isFinite(c.rate)&&c.rate>=0&&c.rate<=1)&&Math.abs(r.components.reduce((s,c)=>s+c.rate,0)-r.rate)<0.00001&&Number.isFinite(Date.parse(r.retrievedAt))&&now-Date.parse(r.retrievedAt)>=-60000&&(manual||now-Date.parse(r.retrievedAt)<86400000)&&(!manual||TAX_ITEMS.every(key=>typeof r.taxableItems?.[key]==='boolean'));
  if(!valid)return {amount:null,total:null,rate:null,components:[],issue:'Look up tax for the complete project delivery address before exporting. Rates must be refreshed daily.'};
- if(items&&!manual&&(!r.taxableItems||JSON.stringify(r.lineAmounts)!==JSON.stringify(items)||r.applicableDate!==date))return {amount:null,total:null,rate:null,components:[],issue:'Refresh transaction tax after changing the date, cabinets, handles, freight or services.'};
- if(items&&!manual&&TAX_ITEMS.filter(key=>!TAXABLE_SUPPLY_ITEMS.includes(key)).some(key=>r.taxableItems[key]||r.taxableAmounts?.[key]>0))return {amount:null,total:null,rate:null,components:[],issue:'Refresh tax: only cabinet materials and handles are taxable.'};
- const taxableAmount=items?Object.entries(items).reduce((sum,[key,amount])=>sum+(!TAXABLE_SUPPLY_ITEMS.includes(key)?0:manual?amount:(r.taxableAmounts?.[key]??(r.taxableItems[key]?amount:0))),0):subtotal;
+ if(items&&!manual&&(!r.taxableItems||TAX_ITEMS.some(key=>r.lineAmounts?.[key]!==items[key])||r.applicableDate!==date))return {amount:null,total:null,rate:null,components:[],issue:'Refresh transaction tax after changing the date, cabinets, handles, freight or services.'};
+ if(items&&!manual&&items.freight>0&&r.includesFreight!==true)return {amount:null,total:null,rate:null,components:[],issue:'Refresh transaction tax to check shipping taxability.'};
+ const taxableAmount=items?Object.entries(items).reduce((sum,[key,amount])=>sum+(manual?(TAXABLE_SUPPLY_ITEMS.includes(key)?amount:0):(r.taxableAmounts?.[key]??(r.taxableItems[key]?amount:0))),0):subtotal;
  const amount=!manual&&items&&Number.isSafeInteger(r.taxAmount)?r.taxAmount:Math.round(taxableAmount*r.rate);
  return {amount,taxableAmount,total:subtotal+amount,rate:r.rate,components:r.components,issue:null};
 }

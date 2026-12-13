@@ -26,15 +26,17 @@
         <div class="field"><label for="taxCity">Project city</label><input id="taxCity" maxlength="100" autocomplete="address-level2" placeholder="City"></div>
         <div class="field"><label for="taxStreet">Delivery street address (optional for manual tax)</label><input id="taxStreet" maxlength="200" autocomplete="address-line1" placeholder="Street address"></div>
         <div class="field"><label for="taxZip">ZIP code</label><input id="taxZip" maxlength="10" autocomplete="postal-code" inputmode="numeric" placeholder="ZIP or ZIP+4"></div>
-        <button id="taxLookup" type="button" class="secondary">Refresh tax</button>
+        <button id="taxLookup" type="button" class="secondary">Calculate quote tax</button>
+        <button id="localRateLookup" type="button" class="secondary">Check local rate</button>
       </div>
       <div id="manualTaxFields" hidden>
         <div class="field"><label for="manualTaxRate">Tax rate (%)</label><input id="manualTaxRate" type="number" min="0" max="100" step="0.0001" inputmode="decimal" placeholder="Example: 6.75"></div>
-        <p class="hint">Applies to cabinet materials and handles only. Freight, installation and assembly are excluded from tax.</p>
+        <p class="hint">A manual rate applies to cabinet materials and handles. Use quote tax for provider-calculated shipping tax.</p>
         <button id="applyManualTax" type="button">Apply manual tax</button>
         <p class="hint">Enter 6.75 for 6.75%. The rate applies automatically after typing, saves with the bid and recalculates when quantities change.</p>
       </div>
-      <p class="hint">All 50 states + D.C. Rates follow the delivery address, including county and special districts. Standard taxable cabinet-supply estimate; exemptions, installation contracts and collection obligations require separate review.</p>
+      <p class="hint">Use the full delivery address in any U.S. state or D.C. The local rate is a reference. Quote tax uses the seller’s tax settings and the current order.</p>
+      <p id="localRateResult" class="hint" role="status"></p>
       <div id="taxBreakdown" class="taxBreakdown" tabindex="0" role="region" aria-label="Scrollable tax rate breakdown"></div>
     </div>
     <details><summary>Document an applicable tax exemption</summary>
@@ -91,7 +93,7 @@
 
   <!-- ============ STEP 2 ============ -->
   <section id="quoteStep" hidden>
-    <h2 class="pageTitle">Make the quote</h2>
+    <h2 class="pageTitle">Proposal workspace</h2>
     <div class="tableScroll"><table class="summary"><thead><tr><th>Unit</th><th class="num">How many</th><th class="num">Cost each</th><th class="num">Cost total</th><th class="num">Sell total</th><th class="num">Profit</th></tr></thead><tbody id="unitSummary"></tbody></table></div>
 
     <div class="docGrid">
@@ -99,15 +101,19 @@
         <div class="formGrid">
           <div class="field"><label for="customer">General contractor / customer company (required)</label><input id="customer" maxlength="120"></div>
           <div class="field"><label for="email">Customer email <em>(optional)</em></label><input id="email" type="email" maxlength="160"></div>
-          <div class="field"><label for="preparedBy">Prepared by</label><select id="preparedBy"><option>Daniel Cruz</option><option>Mike Musonda</option></select></div>
+          <div class="field"><label for="preparedBy">Prepared by</label><input id="preparedBy" list="proposalPreparers" maxlength="200"><datalist id="proposalPreparers"><option value="Daniel Cruz"><option value="Mike Musonda"></datalist></div>
           <div class="field"><label for="quoteId">Quote number</label><input id="quoteId" maxlength="50"></div>
-          <div class="field"><label for="date">Date <em>(automatic)</em></label><input id="date" type="date" readonly></div>
-          <div class="field"><label for="validUntil">Good until <em>(45 days)</em></label><input id="validUntil" type="date" readonly></div>
+          <div class="field"><label for="date">Quote date</label><input id="date" type="date" required></div>
+          <div class="field"><label for="validUntil">Valid through</label><input id="validUntil" type="date" required></div>
         </div>
         <div class="formGrid">
           <div class="field"><label for="actualApartments">Actual apartments</label><input id="actualApartments" type="number" min="0" step="1"></div>
           <div class="field"><label for="cabinetLine">Cabinet line</label><input id="cabinetLine" maxlength="200"></div>
           <div class="field"><label for="construction">Required construction</label><select id="construction"><option value="">Verify construction</option><option value="framed">Framed</option><option value="frameless">Frameless</option></select></div>
+        </div>
+        <div class="formGrid">
+          <div class="field"><label for="projectContact">Project contact</label><input id="projectContact" maxlength="200"></div>
+          <div class="field"><label for="proposalFinish">Finish on proposal</label><input id="proposalFinish" maxlength="200"></div>
         </div>
         <div class="field"><label for="mixEvidence">Project mix source / reconciliation</label><textarea id="mixEvidence" rows="2"></textarea></div>
         <div class="field"><label for="finishBasis">Specified finishes and locations / disclosed preliminary basis</label><textarea id="finishBasis" rows="2"></textarea></div>
@@ -116,13 +122,28 @@
         <div class="field"><label for="pricingBasis">Pricing Basis</label><textarea id="pricingBasis" rows="2"></textarea></div>
         <div class="field"><label for="substitutions">Substitutions</label><textarea id="substitutions" rows="2"></textarea></div>
         <div class="field"><label for="exclusions">Exclusions</label><textarea id="exclusions" rows="2"></textarea></div>
+        <div class="field"><label for="addenda">Addenda</label><textarea id="addenda" rows="2" maxlength="1000"></textarea></div>
+        <div class="field"><label for="pricingAllowanceBasis">Pricing allowance</label><textarea id="pricingAllowanceBasis" rows="2" maxlength="2500"></textarea></div>
+        <details id="chargeEditor" class="proposalFormTools">
+          <summary>Shipping, services &amp; supplier costs</summary>
+          <p class="hint">Leave the shipping override off to use the standard project rate. A custom selling rate requires an approval reference.</p>
+          <label class="check"><input id="freightOverride" type="checkbox"> Use custom shipping rate</label>
+          <div class="formGrid">
+            <div class="field"><label for="freightRate">Shipping per unit ($)</label><input id="freightRate" type="number" min="0" step=".01"></div>
+            <div class="field"><label for="freightApproval">Shipping approval reference</label><input id="freightApproval" maxlength="250"></div>
+            <div class="field"><label for="freightCost">Supplier shipping cost ($)</label><input id="freightCost" type="number" min="0" step=".01"></div>
+            <div class="field"><label for="handlesCost">Supplier handles cost ($)</label><input id="handlesCost" type="number" min="0" step=".01"></div>
+            <div class="field"><label for="installationAmount">Installation selling price ($)</label><input id="installationAmount" type="number" min="0" step=".01" placeholder="Excluded"></div>
+            <div class="field"><label for="assemblyAmount">Assembly selling price ($)</label><input id="assemblyAmount" type="number" min="0" step=".01" placeholder="Excluded"></div>
+          </div>
+        </details>
         <button id="reviseQuote" type="button" class="secondary">Create revised draft (preserve original)</button>
         <p class="hint">Current drafts price handles at $3.33 each and shipping at $133 per actual apartment / named amenity area. Historical issued documents stay unchanged. Signature placement requires specific approval for this proposal.</p>
         <div class="field"><label for="notes">Internal notes (excluded from customer PDF)</label><textarea id="notes" rows="4" maxlength="2500"></textarea></div>
 
         <fieldset class="documentTypes"><legend>Which PDF?</legend>
           <label><input type="radio" name="documentType" value="customer" checked><span><b>Customer quote</b><small>Selling prices only. Hides your cost and profit.</small></span></label>
-          <label><input type="radio" name="documentType" value="draft"><span><b>Internal proposal draft</b><small>Customer design with explicit missing fields. Not ready to send.</small></span></label>
+          <label><input type="radio" name="documentType" value="draft"><span><b>Editable proposal draft</b><small>Internal PDF with fillable proposal fields and a pricing snapshot.</small></span></label>
           <label><input type="radio" name="documentType" value="internal"><span><b>Internal costing</b><small>Your cost, selling price, margin and profit.</small></span></label>
           <label><input type="radio" name="documentType" value="purchase"><span><b>Supplier purchase order</b><small>Your costs including full-rate shipping. Hides selling prices and profit.</small></span></label>
         </fieldset>
@@ -130,7 +151,14 @@
       </div>
 
       <aside class="docSide">
-        <h3>Ready to download</h3>
+        <h3>Review &amp; export</h3>
+        <details class="proposalFormTools">
+          <summary>Fillable PDF worksheet</summary>
+          <p class="hint">Edit the prefilled worksheet in a PDF viewer, save it, then import it here. Unit pricing and tax are calculated in the app.</p>
+          <button id="downloadWorksheet" class="secondary full" type="button">Download fillable worksheet</button>
+          <label for="importWorksheet">Import edited worksheet</label>
+          <input id="importWorksheet" type="file" accept="application/pdf,.pdf">
+        </details>
         <div id="documentSummary"></div><div id="chargeSummary" class="taxBreakdown"></div>
         <div id="documentIssues" class="issues" role="status"></div>
         <div id="documentQualifications" class="hint" role="status" hidden></div>
@@ -142,7 +170,7 @@
           <a id="gmail" class="linkBtn" target="_blank" rel="noopener noreferrer">Open Gmail draft</a>
           <p class="hint">Attach the PDF in Gmail, check the recipient, and send it yourself. Nothing is emailed automatically.</p>
         </div>
-        <p class="hint">Making a PDF does not place an order. A downloaded PDF is a snapshot: change something, make a new one.</p>
+        <p class="hint">Making a PDF does not place an order. Generate a new customer PDF after editing the quote.</p>
       </aside>
     </div>
   </section>

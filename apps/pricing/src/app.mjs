@@ -1,12 +1,13 @@
-import {customerIssues,customerQualifications} from './proposal-policy.mjs';
+import {customerIssues,customerQualifications,FREIGHT_RATE} from './proposal-policy.mjs';
 import {mountWorkspace} from './workspace.mjs';
-import {LINES as HCI_LINES,linesFor,money,whole,lookup,cost,calculateUnit,calculateProject,quoteDates} from './pricing.mjs';
+import {LINES as HCI_LINES,linesFor,money,whole,lookup,cost,calculateUnit,calculateProject} from './pricing.mjs';
 import {generateQuote} from './quote-pdf.mjs';
 import {exportWorkbook} from './quote-xlsx.mjs';
 import {mountBidAssistant} from './bid-assistant.mjs';
 import {mountTax} from './tax-ui.mjs';
 import {newQuote} from './new-quote.mjs';
 import {switchSupplier} from './supplier-switch.mjs';
+import {createProposalForm,readProposalForm,validProposalDate} from './proposal-form.mjs';
 
 const [HCI_DATA,HCI_IMAGES]=await Promise.all([fetch('./catalog.json').then(r=>r.json()),fetch('./catalog-images.json').then(r=>r.json())]);
 let DATA=HCI_DATA,IMAGES=HCI_IMAGES,LINES=HCI_LINES;
@@ -62,7 +63,7 @@ if(hosted){
 
   }
 }
-if(!['Daniel Cruz','Mike Musonda'].includes(state.preparedBy))state.preparedBy='Daniel Cruz';
+state.preparedBy??='Daniel Cruz';
 let supplierDrafts=state.supplierDrafts||{};delete state.supplierDrafts;
 state.supplier=state.supplier||'hci';DATA=await supplierCatalog(state.supplier);LINES=linesFor(DATA);IMAGES=state.supplier==='hci'?HCI_IMAGES:{};
 for(const u of state.units){u.defaultLi=LINES[u.defaultLi]?u.defaultLi:(u.items.find(x=>LINES[x.li])?.li??state.finish??0);for(const it of u.items)it.finishOverride=it.finishOverride??(it.li!==u.defaultLi);}
@@ -131,7 +132,7 @@ function cleanJobState(s){return Object.fromEntries(['version','supplier','proje
 const safeName=()=>((state.quoteId||'Vulpine')+'_'+(state.project||'Project')).replace(/[^a-z0-9_-]/gi,'_');
 async function serverExport(format,type=documentType){await flushWorkspace();const response=await fetch('./export',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({state:{...structuredClone(state),supplierDrafts,_history:agentJob?null:historyRef},format,type})});if(!response.ok){const data=await response.json();throw Error(data.error?.message||data.error||'Export failed.');}return new Uint8Array(await response.arrayBuffer());}
 function downloadBytes(bytes,mime,name){const url=URL.createObjectURL(new Blob([bytes],{type:mime})),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
-function refreshDates(){Object.assign(state,quoteDates());$('date').value=state.date;$('validUntil').value=state.validUntil}
+function fillQuoteFields(){for(const key of quoteFields)$(key).value=state[key]??'';}
 
 /* ------------------------------------------------------------- unit edits */
 function setQty(sku,q,{silent=false,li=selectedFinish()}={}){
@@ -302,19 +303,20 @@ function renderQuote(){
     +'<tr class="totalRow"><td>Total</td><td class="num">'+r.count+'</td><td></td><td class="num">'+(ok?money(r.purchase):'—')+'</td><td class="num">'+(ok?money(r.sale):'—')+'</td><td class="num">'+(ok?money(r.profit):'—')+'</td></tr>';
   const problems=documentType==='customer'?customerIssues(DATA,state,r):[...r.issues];
   if(!state.quoteId.trim())problems.push('Enter a quote number.');
-  if(!state.date)problems.push('Enter a quote date.');
+  if(!validProposalDate(state.date)||!validProposalDate(state.validUntil)||state.validUntil<state.date)problems.push('Set valid quote dates with the expiry on or after the quote date.');
+  if(documentType==='customer'&&!state.preparedBy?.trim())problems.push('Enter the preparer’s name.');
   if(state.email&&!$('email').validity.valid)problems.push('That customer email doesn’t look right. Fix it or leave it blank.');
   $('documentIssues').textContent=problems.join('\n');$('documentIssues').hidden=!problems.length;
   const qualifications=documentType==='customer'?customerQualifications(state):[];
   $('documentQualifications').textContent=qualifications.length?'Included on your PDF: '+qualifications.join(' '):'';$('documentQualifications').hidden=!qualifications.length;
   $('generate').disabled=$('printGenerate').disabled=problems.length>0;
-  const amount=documentType==='purchase'?r.purchase:r.total??r.sale;
-  $('documentSummary').innerHTML='<p class="sumName">'+esc(state.project||'Unnamed project')+'<br><small>'+esc([...new Set(r.units.filter(u=>u.repeat>0).flatMap(u=>u.entries.map(x=>x.line)))].join(', '))+' · '+r.count+' unit'+(r.count===1?'':'s')+' · '+esc(state.status)+'</small></p><strong class="sumAmt">'+(ok?money(amount):'Check units')+'</strong><p class="hint">'+(documentType==='customer'?'Customer selling total. Your cost and profit are hidden.':documentType==='purchase'?'Supplier purchase total. Shipping and delivery use full catalog rates.':'Internal document: shows cost, selling price, margin and profit.')+'</p>';
+  const amount=documentType==='purchase'?r.purchase:r.total;
+  $('documentSummary').innerHTML='<p class="sumName">'+esc(state.project||'Unnamed project')+'<br><small>'+esc([...new Set(r.units.filter(u=>u.repeat>0).flatMap(u=>u.entries.map(x=>x.line)))].join(', '))+' · '+r.count+' unit'+(r.count===1?'':'s')+' · '+esc(state.status)+'</small></p><strong class="sumAmt">'+(ok?(amount===null?money(r.sale)+' + tax pending':money(amount)):'Check units')+'</strong><p class="hint">'+(documentType==='customer'?'Customer selling total. Your cost and profit are hidden.':documentType==='purchase'?'Supplier purchase total. Shipping and delivery use full catalog rates.':documentType==='draft'?'Editable internal draft. Includes proposal fields and current selling prices.':'Internal document: shows cost, selling price, margin and profit.')+'</p>';
   $('chargeSummary').innerHTML=r.charges?'<p>'+r.charges.counts.apartments+' apartments + '+r.charges.counts.amenities+' named amenity areas; '+r.charges.boxes+' cabinet boxes; '+r.charges.accessories+' accessories.</p><div><span>Handles: '+r.charges.handles.chargedQuantity+' × $3.33</span><strong>'+money(r.charges.handles.amount)+'</strong></div><div><span>Shipping: '+r.charges.freight.quantity+' × '+money(r.charges.freight.rate)+'</span><strong>'+money(r.charges.freight.amount)+'</strong></div><div><span>Tax <a href="#projectTax">Enter / edit rate</a></span><strong>'+(r.tax.amount===null||(!state.tax?.enabled&&!state.tax?.exemption)?'Enter a tax rate':money(r.tax.amount))+'</strong></div>':'';
   $('comparisonPdf').disabled=documentType!=='internal';
 }
 function go(next){
-  step=next;refreshDates();
+  step=next;
   $('buildStep').hidden=step!=='build';$('quoteStep').hidden=step!=='quote';
   document.querySelectorAll('.steps [data-step]').forEach(b=>b.setAttribute('aria-current',b.dataset.step===step?'step':'false'));
   renderBar();if(step==='quote')renderQuote();
@@ -491,9 +493,10 @@ $('items').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('
 $('fixes').addEventListener('click',e=>{const b=e.target.closest('[data-fix]');if(!b)return;setQty(b.dataset.fix,qtyOf(b.dataset.fix,+b.dataset.li)+ +b.dataset.n,{li:+b.dataset.li})});
 
 $('finish').onchange=()=>changeFinish(+$('finish').value);
-for(const key of ['project','status','quoteId','customer','email','preparedBy','notes']){
-  $(key).value=state[key];
-  $(key).oninput=()=>{state[key]=$(key).value;save();if(step==='quote')renderQuote()};
+const quoteFields=['project','status','quoteId','customer','email','preparedBy','date','validUntil','notes'];
+fillQuoteFields();
+for(const key of quoteFields){
+  $(key).oninput=()=>{state[key]=$(key).value;delete state.signature;save();renderBar();if(step==='quote')renderQuote()};
 }
 $('mRange').oninput=()=>setMargin(+$('mRange').value);
 $('mDown').onclick=()=>setMargin(state.margin-1);$('mUp').onclick=()=>setMargin(state.margin+1);
@@ -509,7 +512,7 @@ document.querySelectorAll('[name=documentType]').forEach(r=>r.onchange=()=>{docu
 
 /* ------------------------------------------------------------- PDF output */
 async function generateDocument(print=false){
-  refreshDates();renderQuote();if($('generate').disabled)return;
+  renderQuote();if($('generate').disabled)return;
   const snapshot=structuredClone(state),serialized=JSON.stringify(state),type=documentType;if(!snapshot.project.trim())snapshot.project='Untitled project';
   const printWindow=print?window.open('about:blank','_blank'):null;if(printWindow)printWindow.opener=null;
   const button=$('generate');button.disabled=$('printGenerate').disabled=true;button.textContent='Making your PDF…';
@@ -566,13 +569,13 @@ $('supplier').onchange=async()=>{
   state=switchSupplier(state,DATA,catalog,next,supplierDrafts[next]);
   DATA=catalog;LINES=nextLines;IMAGES=next==='hci'?HCI_IMAGES:{};
   for(const key of Object.keys(rowCache))delete rowCache[key];
-  for(const key of ['project','status','quoteId','customer','email','preparedBy','notes'])$(key).value=state[key];
-  active=state.units[0].id;fillProposalFields();save();renderFinish();loadUnit();renderBar();renderQuote();
+  fillQuoteFields();
+  active=state.units[0].id;fillProposalFields();fillChargeFields();taxUI.reset();save();renderFinish();loadUnit();renderBar();renderQuote();
   toast('Units and SKUs carried over. Prices use this supplier only. Review finishes and flagged items.');
  }catch(error){$('supplier').value=previous;toast(error.message,{error:true});}finally{$('supplier').disabled=false;}
 };
 taxUI=mountTax({getState:()=>state,getCalculation:()=>project(),save,refresh:()=>{renderBar();if(step==='quote')renderQuote()},hosted,money});
-renderFinish();refreshDates();loadUnit();renderBar();
+renderFinish();loadUnit();renderBar();
 if(hosted){
  if(agentJob){$('supplier').disabled=true;const notice=document.createElement('p');notice.className='hint';notice.textContent='Saved agent draft. Review quantities and source evidence before customer submission.';document.querySelector('.projectBar').after(notice);}
  mountBidAssistant({currentJob:agentJob,onDelete:markDeleted,flush:async()=>{await new Promise(r=>setTimeout(r,450));await saveQueue;if(serverConflict||$('saveState').textContent==='Not saved')throw Error('Save your current changes before running the assistant.');}});
@@ -580,8 +583,69 @@ if(hosted){
 if(storageWarning)toast('Your saved draft couldn’t be loaded, so a fresh project is open.',{error:true});
 
 $('unitSummary').addEventListener('change',event=>{const id=event.target.dataset.unitKind;if(!id)return;const u=state.units.find(u=>u.id===id);u.kind=event.target.value;u.areaId=u.areaId||u.id;save();renderQuote();});
-function fillProposalFields(){const p=state.projectInfo||{},n=state.customerSections||{};for(const [id,key]of [['actualApartments','apartments'],['cabinetLine','cabinetLine'],['construction','construction'],['mixEvidence','mixEvidence'],['finishBasis','finishBasis'],['addressEvidence','addressEvidence']])$(id).value=p[key]??'';for(const [id,key]of [['includedScope','included'],['pricingBasis','basis'],['substitutions','substitutions'],['exclusions','exclusions']])$(id).value=n[key]||'';}
-for(const [id,key]of [['actualApartments','apartments'],['cabinetLine','cabinetLine'],['construction','construction'],['mixEvidence','mixEvidence'],['finishBasis','finishBasis'],['addressEvidence','addressEvidence']])$(id).addEventListener('input',()=>{state.projectInfo??={};state.projectInfo[key]=id==='actualApartments'?Number($(id).value):$(id).value;save();renderQuote();});
-for(const [id,key]of [['includedScope','included'],['pricingBasis','basis'],['substitutions','substitutions'],['exclusions','exclusions']])$(id).addEventListener('input',()=>{state.customerSections??={};state.customerSections[key]=$(id).value;save();renderQuote();});
+function fillProposalFields(){const p=state.projectInfo||{},n=state.customerSections||{};for(const [id,key]of [['actualApartments','apartments'],['cabinetLine','cabinetLine'],['construction','construction'],['mixEvidence','mixEvidence'],['finishBasis','finishBasis'],['addressEvidence','addressEvidence'],['projectContact','contact'],['proposalFinish','proposalFinish'],['pricingAllowanceBasis','pricingAllowanceBasis']])$(id).value=p[key]??'';for(const [id,key]of [['includedScope','included'],['pricingBasis','basis'],['substitutions','substitutions'],['exclusions','exclusions'],['addenda','addenda']])$(id).value=n[key]||'';}
+for(const [id,key]of [['actualApartments','apartments'],['cabinetLine','cabinetLine'],['construction','construction'],['mixEvidence','mixEvidence'],['finishBasis','finishBasis'],['addressEvidence','addressEvidence'],['projectContact','contact'],['proposalFinish','proposalFinish'],['pricingAllowanceBasis','pricingAllowanceBasis']])$(id).addEventListener('input',()=>{state.projectInfo??={};state.projectInfo[key]=id==='actualApartments'?Number($(id).value):$(id).value;delete state.signature;save();renderQuote();});
+for(const [id,key]of [['includedScope','included'],['pricingBasis','basis'],['substitutions','substitutions'],['exclusions','exclusions'],['addenda','addenda']])$(id).addEventListener('input',()=>{state.customerSections??={};state.customerSections[key]=$(id).value;delete state.signature;save();renderQuote();});
 $('reviseQuote').onclick=async()=>{try{await flushWorkspace();if(!historyRef)throw Error('Save this quote in Back Office before revising.');const r=await fetch('./export',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({format:'revise-quote',quote_id:historyRef.id,expected_revision:historyRef.revision})});const value=await r.json();if(!r.ok)throw Error(value.error);location.assign('./index.html?quote='+value.state._history.id);}catch(e){toast(e.message,{error:true});}};
 fillProposalFields();
+
+$('downloadWorksheet').onclick=async()=>{
+ try{
+  if(!state.quoteId.trim())throw Error('Enter a quote number first.');
+  const snapshot=structuredClone(state);
+  const bytes=await createProposalForm(window.PDFLib,snapshot);
+  downloadBytes(bytes,'application/pdf',safeName()+'_Editable_Worksheet.pdf');
+ }catch(error){toast(error.message,{error:true});}
+};
+$('importWorksheet').onchange=async event=>{
+ const field=event.currentTarget,file=field.files[0];
+ if(!file)return;
+ field.disabled=true;
+ try{
+  if(file.size>25*1024*1024)throw Error('Choose a PDF worksheet smaller than 25 MB.');
+  const original=state,before=JSON.stringify(state);
+  const next=await readProposalForm(window.PDFLib,await file.arrayBuffer(),state,DATA);
+  if(original!==state||JSON.stringify(state)!==before||projectArchived||recordDeleted)throw Error('The quote changed. Select the worksheet again.');
+  state=next;fillQuoteFields();fillProposalFields();taxUI.reset();save();renderBar();renderQuote();
+  toast('Worksheet fields imported.');
+ }catch(error){toast(error.message,{error:true});}
+ finally{field.value='';field.disabled=false;}
+};
+
+const chargeFieldIds=['freightRate','freightCost','handlesCost','installationAmount','assemblyAmount'];
+function fillChargeFields(){
+ const charges=state.charges||{},freight=charges.freight||{};
+ $('chargeEditor').hidden=state.pricingPolicy!==2;
+ $('freightOverride').checked=freight.override===true;
+ $('freightRate').disabled=$('freightApproval').disabled=!$('freightOverride').checked;
+ $('freightApproval').value=freight.approval||'';
+ const amounts=[freight.rate??FREIGHT_RATE,freight.supplierCost,charges.handles?.supplierCost,
+  charges.installation?.status==='included'?charges.installation.amount:null,
+  charges.assembly?.status==='included'?charges.assembly.amount:null];
+ chargeFieldIds.forEach((id,index)=>{$(id).value=amounts[index]==null?'':amounts[index]/100;});
+}
+function saveCharges(){
+ const amounts=chargeFieldIds.map(id=>{
+  const input=$(id);
+  if(!input.validity.valid)throw Error('Use nonnegative dollar amounts with up to two decimal places.');
+  if(input.value==='')return null;
+  const cents=Math.round(input.valueAsNumber*100);
+  if(!Number.isSafeInteger(cents))throw Error('The amount exceeds the supported currency range.');
+  return cents;
+ });
+ const [rate,freightCost,handlesCost,installation,assembly]=amounts,enabled=$('freightOverride').checked;
+ if(enabled&&rate===null)throw Error('Enter the custom shipping rate.');
+ const charges=state.charges??={};
+ charges.freight={...charges.freight,override:enabled,rate:rate??FREIGHT_RATE,approval:enabled?$('freightApproval').value.trim():'',supplierCost:freightCost};
+ charges.handles={...charges.handles,supplierCost:handlesCost};
+ charges.installation={status:installation===null?'excluded':'included',amount:installation??0};
+ charges.assembly={status:assembly===null?'excluded':'included',amount:assembly??0};
+ delete state.signature;save();renderBar();renderQuote();
+}
+for(const id of ['freightOverride','freightApproval',...chargeFieldIds]){
+ $(id).onchange=()=>{
+  $('freightRate').disabled=$('freightApproval').disabled=!$('freightOverride').checked;
+  try{saveCharges();}catch(error){toast(error.message,{error:true});}
+ };
+}
+fillChargeFields();

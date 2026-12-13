@@ -78,7 +78,9 @@ export function customerQualifications(state){
 }
 export function customerNotes(state){
  const s=state.customerSections||{};
- return {'Included Scope':s.included||'Cabinet boxes and listed trim/panels; decorative handles and project delivery are priced in the summary.', 'Pricing Basis':s.basis||state.projectInfo?.finishBasis||'Finish and project mix require verification.',Substitutions:s.substitutions||'No product substitution is approved.',Exclusions:s.exclusions||'Installation and assembly excluded. Countertops, appliances and plumbing fixtures excluded.'};
+ const excluded=['Installation','Assembly'].filter(label=>state.charges?.[label.toLowerCase()]?.status!=='included');
+ const exclusions=excluded.length?excluded.map((label,index)=>index?label.toLowerCase():label).join(' and ')+' excluded. ':'';
+ return {'Included Scope':s.included||'Cabinet boxes and listed trim/panels; decorative handles and project delivery are priced in the summary.', 'Pricing Basis':s.basis||state.projectInfo?.finishBasis||'Finish and project mix require verification.',Substitutions:s.substitutions||'No product substitution is approved.',Exclusions:s.exclusions||exclusions+'Countertops, appliances and plumbing fixtures excluded.'};
 }
 
 // Owner-approved page-three finish label; detailed location/finish mapping stays in scope.

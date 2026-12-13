@@ -4,8 +4,8 @@ export function taxProvider(env) {return env.TAXJAR_API_TOKEN?'TaxJar':env.AVALA
 // JSONB changes object-key order; signatures must survive saving/reopening a quote.
 const canonical=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
 const sign=(lookup,secret)=>createHmac('sha256',secret).update(canonical(lookup)).digest('hex');
-export function verifyTax(tax,env){
- if(tax?.exemption){const {signature,...value}=tax.exemption;const expected=sign(value,env.OPS_SIGNING_SECRET);if(typeof signature!=='string'||signature.length!==expected.length||!timingSafeEqual(Buffer.from(signature),Buffer.from(expected))||taxSummary(tax,0).issue)throw Object.assign(Error('Exemption evidence must be verified in the signed-in app.'),{status:422});return;}
+export function verifyTax(tax,env,date){
+ if(tax?.exemption){const {signature,...value}=tax.exemption;const expected=sign(value,env.OPS_SIGNING_SECRET);if(typeof signature!=='string'||signature.length!==expected.length||!timingSafeEqual(Buffer.from(signature),Buffer.from(expected))||taxSummary(tax,0,Date.now(),null,date).issue)throw Object.assign(Error('Exemption evidence must be verified in the signed-in app.'),{status:422});return;}
  if(!tax?.enabled)return;
  if(taxSummary(tax,0).issue)throw Object.assign(Error('Refresh the project tax lookup before exporting.'),{status:422});
  const {signature,...lookup}=tax.lookup;
@@ -54,17 +54,27 @@ export function verifyExemption(input,env){
 }
 export async function lookupTransactionTax(address,items,date,env,fetcher=fetch){
  if(!validAddress(address))throw Error('Enter the verified complete delivery address.');
- if(!/^\d{4}-\d{2}-\d{2}$/.test(date||'')||!items||Object.values(items).some(n=>!Number.isSafeInteger(n)||n<0))throw Error('A valid pricing date and line item amounts are required.');
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(date||'')||!items||TAX_ITEMS.some(key=>!Number.isSafeInteger(items[key])||items[key]<0))throw Error('A valid pricing date and line item amounts are required.');
  if(!env.TAXJAR_API_TOKEN)throw Object.assign(Error('Transaction tax requires a configured TaxJar credential. No tax amount has been applied.'),{status:503});
+ if(items.installation||items.assembly)throw Error('Automatic tax requires a supply-only quote. Verify installation and assembly tax treatment separately.');
  const a=normalizeAddress(address),names=TAXABLE_SUPPLY_ITEMS;
- const body={to_country:'US',to_zip:a.zip,to_state:a.state,to_city:a.city,to_street:a.street,amount:names.reduce((s,key)=>s+items[key],0)/100,shipping:0,transaction_date:date,line_items:names.filter(k=>items[k]>0).map(k=>({id:k,quantity:1,unit_price:items[k]/100}))};
+ const body={to_country:'US',to_zip:a.zip,to_state:a.state,to_city:a.city,to_street:a.street,amount:names.reduce((s,key)=>s+items[key],0)/100,shipping:items.freight/100,line_items:names.filter(k=>items[k]>0).map(k=>({id:k,quantity:1,unit_price:items[k]/100}))};
  let response;try{response=await fetcher('https://api.taxjar.com/v2/taxes',{method:'POST',headers:{Authorization:'Bearer '+env.TAXJAR_API_TOKEN,'content-type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(12000)});}catch{throw Error('Tax provider did not respond. Draft retained; refresh transaction tax.');}
  if(!response.ok)throw Error('Transaction tax provider rejected the calculation (HTTP '+response.status+'). Draft retained.');
  const value=(await response.json()).tax,breakdown=value?.breakdown;
+ if(value?.has_nexus===false)throw Error('TaxJar reports no collection nexus for this order. Review your seller tax settings or document the applicable treatment.');
+ if(value?.tax_source==='destination'&&value.jurisdictions?.state&&value.jurisdictions.state!==a.state)throw Error('TaxJar returned a different delivery state. Verify the address and seller settings.');
  if(!value||!breakdown||!Number.isFinite(value.rate)||!Number.isFinite(value.amount_to_collect)||typeof value.freight_taxable!=='boolean'||!Array.isArray(breakdown.line_items))throw Error('Tax provider returned an incomplete taxable-item breakdown.');
  const taxableItems=Object.fromEntries(TAX_ITEMS.map(key=>[key,false])),taxableAmounts=Object.fromEntries(TAX_ITEMS.map(key=>[key,0])),components=[{name:'Verified transaction combined rate',rate:value.rate}];
  for(const key of names){const line=breakdown.line_items.find(r=>r.id===key);if(items[key]>0&&!Number.isFinite(line?.taxable_amount))throw Error('Tax provider omitted taxable status for '+key+'.');taxableItems[key]=items[key]>0&&line.taxable_amount>0;taxableAmounts[key]=items[key]>0?Math.round(line.taxable_amount*100):0;if(taxableAmounts[key]<0||taxableAmounts[key]>items[key])throw Error('Tax provider returned an invalid taxable amount for '+key+'.');}
- const lookup={provider:'TaxJar transaction',addressKey:addressKey(a),rate:value.rate,components,retrievedAt:new Date().toISOString(),applicableDate:date,lineAmounts:items,taxableItems,taxableAmounts,taxAmount:Math.round(value.amount_to_collect*100)};
+ if(value.freight_taxable&&items.freight>0){
+  const shipping=breakdown.shipping?.taxable_amount;
+  if(!Number.isFinite(shipping)||shipping<=0||Math.round(shipping*100)>items.freight)throw Error('TaxJar omitted a valid taxable shipping amount.');
+  taxableItems.freight=true;
+  taxableAmounts.freight=Math.round(shipping*100);
+ }
+ if(value.amount_to_collect<0)throw Error('TaxJar returned a negative collection amount.');
+ const lookup={provider:'TaxJar transaction',includesFreight:true,addressKey:addressKey(a),rate:value.rate,components,retrievedAt:new Date().toISOString(),applicableDate:date,lineAmounts:items,taxableItems,taxableAmounts,taxAmount:Math.round(value.amount_to_collect*100)};
  const tax={enabled:true,address:a,lookup};if(taxSummary(tax,0,Date.now(),items,date).issue)throw Error('Tax calculation could not be validated.');
  return {...lookup,signature:sign(lookup,env.OPS_SIGNING_SECRET)};
 }

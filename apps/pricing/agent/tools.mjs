@@ -19,11 +19,11 @@ const descriptions={
  set_project_quote_items:'Replace the item list of one existing shared quote unit at the current revision using actual available catalog SKUs, finish indexes and quantities. Provide the source/configuration basis; no price inputs are accepted. Preserves unit mix, supplier, margin, tax and historical PDFs, recalculates totals and clears signature approval. Does not certify drawing fit, approve substitutions or send anything.',
  revise_project_quote:'Create a NEW shared revised draft from an existing quote at its current revision, including issued historical quotes. Explicitly upgrades to current handles/freight/product-accounting rules and recalculates pricing, preserves items and source fields, clears signature approval, and leaves the original quote/documents untouched. Returns the new quote ID/revision and totals. Use this before editing tax or exporting a legacy quote; never silently revise an issued record.',
  set_project_quote_cabinet_details:'Set documented cabinet-body and operating-handle counts on existing saved quote items at the current revision. Provide drawing/configuration basis for each item; accessories have zero bodies and handles. May classify apartment/amenity groups and set auto to control calculated toe-kick material. Preserves entered SKUs/quantities, supplier prices, margin and historical PDFs; automatic toe changes may recalculate derived material. Does not approve construction or finish equivalence.',
- set_project_quote_details:'Edit an existing shared project quote at its current revision, including customer/company, email, preparedBy, dates, internal notes, explicit quote-specific Daniel Cruz signature approval, projectInfo, charge costs and customerSections (included, basis, substitutions, exclusions, addenda). Provided record fields merge with existing fields; omitted values are preserved. Use set_project_quote_tax for signed tax. Preserves quantities, SKUs, margin, supplier and historical documents. Issued/archived quotes cannot be edited. Supplier identities are automatically removed from customer PDFs; no browser edit is required.',
+ set_project_quote_details:'Edit an existing shared project quote at its current revision, including project, quoteId, customer/company, email, preparedBy, dates, internal notes, explicit quote-specific Daniel Cruz signature approval, projectInfo, charge costs and customerSections (included, basis, substitutions, exclusions, addenda). Provided record fields merge with existing fields; omitted values are preserved. Use set_project_quote_tax for signed tax. Preserves quantities, SKUs, margin, supplier and historical documents. Issued/archived quotes cannot be edited. Supplier identities are automatically removed from customer PDFs; no browser edit is required.',
  set_bid_tax:'Apply tax to your Auto Bid draft at its current revision. For user-provided manual rates pass mode manual and rate_percent (9.25 means9.25%, zero must be explicit); optional address preserves current address. Manual tax requires no TaxJar/API credentials, provider lookup or delivery address, and no browser workaround. Apply an already user-authorized rate directly without asking for it again. Server signs the tax record. Automatic mode uses the configured provider and verified full address; missing provider fails explicitly. Exempt mode requires documented exemption evidence. Tax applies to cabinets and handles only. Never invent a tax rate or exemption. Marks draft unsaved.',
  set_project_quote_tax:'Apply signed tax to an existing shared quote at its current revision. Manual mode takes the user-provided rate_percent (9.25 means9.25%; zero must be explicit). Optional address preserves existing address. Manual tax requires no TaxJar/API credentials, provider lookup or delivery address, and no browser workaround. Apply an already user-authorized rate directly without asking for it again. Automatic mode uses configured provider/full address; exempt mode requires evidence. Server owns signatures; do not fabricate lookup records. Cabinets and handles only are taxable. Saves a revision without changing quantities, SKUs, margin, prices or historical PDFs.',
  export_project_quote:'Generate and retain a PDF/Excel document for an existing shared quote at its current revision without browser interaction. Returns document_id and expiring download URL. Customer PDF automatically removes supplier identities and validates signed tax and required project fields; draft PDF retains incomplete work and qualifications. Does not change quote fields/revision, sign, approve or send anything.',
- set_bid_details:'Edit your Auto Bid draft customer/company, email, preparedBy, dates, internal notes, explicit quote-specific Daniel Cruz signature approval, projectInfo, customerSections (included, basis, substitutions, exclusions, addenda) and approved charge costs. Provided record fields merge with existing fields; omitted fields stay unchanged. Use set_bid_tax to generate signed manual/automatic tax or documented exemption. Supplier identity removal is automatic in customer PDFs. Source data must support changes; never invent facts.',
+ set_bid_details:'Edit your Auto Bid draft project, quoteId, customer/company, email, preparedBy, dates, internal notes, explicit quote-specific Daniel Cruz signature approval, projectInfo, customerSections (included, basis, substitutions, exclusions, addenda) and approved charge costs. Provided record fields merge with existing fields; omitted fields stay unchanged. Use set_bid_tax to generate signed manual/automatic tax or documented exemption. Supplier identity removal is automatic in customer PDFs. Source data must support changes; never invent facts.',
  delete_bid:'Permanently delete your Auto Bid draft and its revisions/exports at the current revision. Read get_bid_job first. Active runs block deletion. Retains audit metadata. Only delete bids the user asks to remove.',
  delete_project_quote:'Permanently delete one saved shared Pricing quote and its saved PDFs/Excel/revisions, at the current revision. Read get_project_quote first. Other quotes and projects are retained. Only delete quotes the user asks to remove.',
  set_bid_margin:'Set the user-requested gross profit margin percentage (whole number 1–50, e.g. 25 means 25%) on your bid draft. Read its current revision first. Preserves catalog costs and quantities; marks draft unsaved. Then price_bid, save_bid and export_bid as needed. Never infer a new margin from source documents.',
@@ -79,7 +79,8 @@ export function createBidTools({workspace,store,catalogs,template,signatureBytes
    applyCabinetDetails(state,projectInfo.cabinetConfigurations);
    delete projectInfo.cabinetConfigurations;
   }
-  for(const key of ['customer','email','preparedBy','notes','date','validUntil','tax'])if(a[key]!==undefined)state[key]=a[key];
+  if(Object.keys(a).some(key=>['project','quoteId','customer','email','preparedBy','date','validUntil','projectInfo','charges','customerSections','tax'].includes(key)))delete state.signature;
+  for(const key of ['project','quoteId','customer','email','preparedBy','notes','date','validUntil','tax'])if(a[key]!==undefined)state[key]=a[key];
   if(projectInfo!==undefined)state.projectInfo={...state.projectInfo,...projectInfo};
   if(a.customerSections!==undefined)state.customerSections={...state.customerSections,...a.customerSections};
   if(a.charges!==undefined){state.charges={...state.charges};for(const [key,value]of Object.entries(a.charges))state.charges[key]=value&&typeof value==='object'&&!Array.isArray(value)?{...state.charges[key],...value}:value;}
@@ -88,7 +89,7 @@ export function createBidTools({workspace,store,catalogs,template,signatureBytes
    if(a.signature.approved&&!signatureBytes)throw new BidError('VALIDATION_FAILED','Approved Daniel Cruz signature asset is unavailable.');
    state.signature={...a.signature};
   }
-  if(a.tax!==undefined)verifyTax(state.tax,env);
+  if(a.tax!==undefined)verifyTax(state.tax,env,state.date);
  };
  const taxFor=async(state,a,actor)=>{
   if(state.pricingPolicy!==2)throw new BidError('VALIDATION_FAILED','Create a revised draft using revise_project_quote before applying current tax rules to a historical quote.');
@@ -98,6 +99,7 @@ export function createBidTools({workspace,store,catalogs,template,signatureBytes
   if(a.mode==='exempt'){if(!a.exemption)throw new BidError('INVALID_INPUT','Documented exemption evidence is required.');return {enabled:false,address,lookup:null,exemption:verifyExemption({...a.exemption,address},env)};}
   if(a.exemption!==undefined)throw new BidError('INVALID_INPUT','Automatic tax cannot include an exemption.');
   const r=calculateProject(catalogs[state.supplier||'hci'],state);
+  if(r.issues.length)throw new BidError('VALIDATION_FAILED',r.issues.join(' '));
   try{return {enabled:true,mode:'automatic',address,lookup:await lookupTransactionTax(address,r.taxableItems,state.date,env)};}catch(e){if(e.status===503)throw e;throw new BidError('VALIDATION_FAILED',e.message);}
  };
  const shared=async(actor,a)=>{
@@ -162,7 +164,7 @@ export function createBidTools({workspace,store,catalogs,template,signatureBytes
     case 'export_project_quote':{
      const q=await shared(actor,a),state=q.state,catalog=catalogs[state.supplier||'hci'];if(!catalog)throw new BidError('INVALID_SUPPLIER','Quote supplier is unavailable.');
      const r=calculateProject(catalog,state);if(r.issues.length)throw new BidError('VALIDATION_FAILED',r.issues.join(' '));
-     if(a.type==='customer'){const missing=customerIssues(catalog,state,r);if(missing.length)throw new BidError('VALIDATION_FAILED',missing.join(' '));verifyTax(state.tax,env);}
+     if(a.type==='customer'){const missing=customerIssues(catalog,state,r);if(missing.length)throw new BidError('VALIDATION_FAILED',missing.join(' '));verifyTax(state.tax,env,state.date);}
      const bytes=a.format==='xlsx'?XLSX.write(createWorkbook(XLSX,catalog,state),{type:'buffer',bookType:'xlsx',compression:true}):Buffer.from(await generateQuote(PDFLib,catalog,state,a.type,template,new Date(),{signatureBytes}));
      await shared(actor,a);
      const ref={id:q.id,revision:q.revision},documentId=await workspace.addExport(actor,ref,a.type,a.format,bytes),token=randomUUID()+randomUUID(),expires=Date.now()+15*60*1000;
@@ -207,7 +209,7 @@ export function createBidTools({workspace,store,catalogs,template,signatureBytes
      if(!workspace)throw new BidError('WORKSPACE_UNAVAILABLE','Project storage is unavailable.');
      const j=current;if(j.revision!==a.expected_revision)throw new BidError('REVISION_CONFLICT','Bid changed. Reload before saving to a project.');
      if(!j.saved)throw new BidError('UNSAVED_DRAFT','Save the bid first.');
-     const all=issues(j).filter(value=>!planReviewWarnings.has(value));if(all.length)throw new BidError('VALIDATION_FAILED',all.join(' '));if(a.type==='customer'){const missing=customerIssues(data,j.state,calculateProject(data,j.state));if(missing.length)throw new BidError('VALIDATION_FAILED',missing.join(' '));verifyTax(j.state.tax,env);}
+     const all=issues(j).filter(value=>!planReviewWarnings.has(value));if(all.length)throw new BidError('VALIDATION_FAILED',all.join(' '));if(a.type==='customer'){const missing=customerIssues(data,j.state,calculateProject(data,j.state));if(missing.length)throw new BidError('VALIDATION_FAILED',missing.join(' '));verifyTax(j.state.tax,env,j.state.date);}
      const exportState=a.type==='draft'?draftExportState(j,a.scope_notes):j.state;
      const bytes=Buffer.from(await generateQuote(PDFLib,data,exportState,a.type,template,new Date(),{signatureBytes}));
      const ref=await workspace.save(actor,{...exportState,_agent:{job_id:j.id,revision:j.revision,provenance:j.provenance,exceptions:j.exceptions}},null);
@@ -260,7 +262,7 @@ export function createBidTools({workspace,store,catalogs,template,signatureBytes
      const j=current;if(j.revision!==a.expected_revision)throw new BidError('REVISION_CONFLICT','Bid changed. Reload before export.');
      const all=issues(j).filter(value=>!planReviewWarnings.has(value));if(all.length)throw new BidError('VALIDATION_FAILED',all.join(' '));
      if(!j.saved)throw new BidError('UNSAVED_DRAFT','Save the draft before exporting.');
-     if(a.type==='customer'){const missing=customerIssues(data,j.state,calculateProject(data,j.state));if(missing.length)throw new BidError('VALIDATION_FAILED',missing.join(' '));verifyTax(j.state.tax,env);}
+     if(a.type==='customer'){const missing=customerIssues(data,j.state,calculateProject(data,j.state));if(missing.length)throw new BidError('VALIDATION_FAILED',missing.join(' '));verifyTax(j.state.tax,env,j.state.date);}
      const exportState=a.type==='draft'?draftExportState(j,a.scope_notes):j.state;
      const bytes=a.format==='xlsx'?XLSX.write(createWorkbook(XLSX,data,exportState),{type:'buffer',bookType:'xlsx',compression:true}):Buffer.from(await generateQuote(PDFLib,data,exportState,a.type,template,new Date(),{signatureBytes}));
      const token=randomUUID()+randomUUID(),expires=Date.now()+15*60*1000,filename=j.state.quoteId+'_'+a.type+(a.type==='draft'?'_DRAFT':'')+'.'+a.format,mime=a.format==='pdf'?'application/pdf':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';

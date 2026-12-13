@@ -43,7 +43,7 @@ export async function createServer(env,root=path.dirname(fileURLToPath(import.me
         if(/^quotes\/[a-f0-9-]{36}$/.test(route)){const q=await history.get(claim,route.split('/')[1]);return respond(res,200,{archived:!!q.deleted_at,state:{...q.state,_history:{id:q.id,revision:q.revision}},exports:await history.exports(claim,q.id)});}
         if(/^documents\/[a-f0-9-]{36}$/.test(route)){const doc=await history.download(claim,route.split('/')[1]);if(!doc)return respond(res,404,{error:'Document not found.'});res.writeHead(200,{'content-type':types['.'+doc.format],'cache-control':'no-store','content-disposition':'inline; filename="Vulpine-'+doc.type+'.'+doc.format+'"'});res.end(doc.bytes);return;}
       }
-      if(route==='tax/status' &&req.method==='GET')return respond(res,200,{configured:!!taxProvider(env),provider:taxProvider(env)});
+      if(route==='tax/status' &&req.method==='GET')return respond(res,200,{configured:!!taxProvider(env),provider:taxProvider(env),transactionProvider:env.TAXJAR_API_TOKEN?'TaxJar':null});
       if(route==='tax/lookup'&&req.method==='POST'){
         try{return respond(res,200,await lookupTax(JSON.parse(body).address,env));}
         catch(e){return respond(res,e.status||422,{error:e.message});}
@@ -78,12 +78,19 @@ export async function createServer(env,root=path.dirname(fileURLToPath(import.me
         if(input.format==='project-action'){if(!history)return respond(res,503,{error:'Project storage is unavailable.'});return respond(res,200,await history.project(claim,input.name,input.action));}
         // Use the existing authenticated, same-origin POST proxy for the read-only rate calculation.
         if(input.format==='tax-rate'){
-          try{return respond(res,200,input.state?.pricingPolicy===2?await lookupTransactionTax(input.address,calculateProject(catalogs[input.state.supplier||'hci'],input.state).taxableItems,input.state.date,env):await lookupTax(input.address,env));}
+          try{
+            const quote=input.state;
+            if(quote?.pricingPolicy!==2)return respond(res,200,await lookupTax(input.address,env));
+            validate(quote);
+            const calculation=calculateProject(catalogs[quote.supplier||'hci'],quote);
+            if(calculation.issues.length)return respond(res,422,{error:calculation.issues.join(' ')});
+            return respond(res,200,await lookupTransactionTax(input.address,calculation.taxableItems,quote.date,env));
+          }
           catch(e){return respond(res,e.status||422,{error:e.message});}
         }
         let {state,type,format}=input;
         if(history&&state?._history){const ref=state._history,saved=await history.get(claim,ref.id);if(saved.revision!==ref.revision||canonical(state)!==canonical(saved.state))return respond(res,409,{error:'Quote changed or contains unsaved edits. Save and reopen it before exporting.'});state={...saved.state,_history:ref};}
-        validate(state);if(type==='customer')verifyTax(state.tax,env);
+        validate(state);if(type==='customer')verifyTax(state.tax,env,state.date);
         const data=catalogs[state.supplier||'hci'];if(!data)return respond(res,400,{error:'Unknown supplier.'});
         const result=calculateProject(data,state);if(result.issues.length)return respond(res,422,{error:result.issues.join(' ')});
         let bytes,mime;
